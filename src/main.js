@@ -1,5 +1,6 @@
 import locale from './locale.js';
 import { normaliseSizeOffsets } from './size-options.js';
+import { aggregateForecast, hoursPerPoint } from './aggregate.js';
 import { convertWindSpeed, WIND_SPEED_UNITS } from './wind.js';
 import { convertTemperature, convertPressure, convertVisibility, numericValue, PRESSURE_UNITS } from './measurements.js';
 import {
@@ -129,6 +130,7 @@ setConfig(config) {
       round_temp: false,
       type: 'daily',
       number_of_forecasts: '0',
+      hours_per_point: 1,
       '12hourformat': false,
       ...config.forecast,
     },
@@ -503,6 +505,13 @@ cancelAutoscroll() {
 }
 
 drawChart({ config, language, weather, forecastItems } = this) {
+  if (config.show_forecast === false) {
+    if (this.forecastChart) {
+      this.forecastChart.destroy();
+      this.forecastChart = null;
+    }
+    return;
+  }
   if (!this.forecasts || !this.forecasts.length) {
     return [];
   }
@@ -543,7 +552,8 @@ drawChart({ config, language, weather, forecastItems } = this) {
     precipMax = 100;
   } else {
     if (config.forecast.type === 'hourly') {
-      precipMax = lengthUnit === 'km' ? 4 : 1;
+      // Amounts are summed per point, so the axis grows with the bucket size.
+      precipMax = (lengthUnit === 'km' ? 4 : 1) * hoursPerPoint(config.forecast);
     } else {
       precipMax = lengthUnit === 'km' ? 20 : 1;
     }
@@ -718,8 +728,11 @@ drawChart({ config, language, weather, forecastItems } = this) {
                   const periodChanged = !previous || isPM !== (previous.getHours() >= 12) || dateObj.toDateString() !== previous.toDateString();
                   const showDate = (dateObj.getHours() === 0 && dateObj.getMinutes() === 0) ||
                       (previous && dateObj.toDateString() !== previous.toDateString());
-                  const date = showDate ? dateObj.toLocaleDateString(language, { day: 'numeric', month: 'short' }) : '';
+                  const showDateMarker = config.forecast.show_date_marker !== false;
+                  const date = showDate && showDateMarker ? dateObj.toLocaleDateString(language, { day: 'numeric', month: 'short' }) : '';
                   const period = use12Hour && periodChanged ? (isPM ? 'PM' : 'AM') : '';
+                  // With the date marker off and no AM/PM row, drop the empty upper row too.
+                  if (!showDateMarker && !use12Hour) return hour;
                   // Always reserve the same two rows. Share the upper row instead
                   // of repeating minutes or AM/PM on every hourly tick.
                   return [[date, period].filter(Boolean).join(' · '), hour];
@@ -832,6 +845,9 @@ selectedForecasts() {
     const now = Date.now();
     forecast = forecast.filter(item => Number.isFinite(Date.parse(item.datetime)) && now - Date.parse(item.datetime) <= cutoff);
   }
+  // Group hourly items into N-hour points before counting points, so
+  // number_of_forecasts keeps meaning "columns on the chart".
+  forecast = aggregateForecast(forecast, hoursPerPoint(this.config.forecast));
   return forecast.slice(0, Math.max(0, Number(this.forecastItems) || 0));
 }
 
@@ -1099,14 +1115,27 @@ updateChart({ forecasts, forecastChart } = this) {
           align-items: center;
         }
         .wind-values--below {
-          flex-direction: column;
+          display: contents;
         }
         .wind-detail--below {
-          align-items: flex-start;
+          display: grid;
+          grid-template-columns: auto auto;
+          justify-content: center;
+          align-items: center;
+          column-gap: ${this.space(4)}px;
         }
-        .wind-values--below .wind-speed,
-        .wind-values--below .wind-unit {
+        .wind-detail--below ha-icon,
+        .wind-detail--below .wind-icon {
           margin: 0;
+        }
+        .wind-values--below .wind-speed {
+          margin: 0;
+        }
+        .wind-values--below .wind-unit {
+          grid-column: 1 / -1;
+          justify-self: center;
+          margin: 0;
+          line-height: 1.1;
         }
         .wind-detail ha-icon {
           --mdc-icon-size: ${this.size('forecast_wind_icon', 15)}px;
@@ -1168,11 +1197,13 @@ updateChart({ forecasts, forecastChart } = this) {
         <div class="card">
           ${this.renderMain()}
           ${this.attributesInHeader ? '' : this.renderAttributes()}
-          <div class="chart-container">
-            <canvas id="forecastChart"></canvas>
-          </div>
-          ${this.renderForecastConditionIcons()}
-          ${this.renderWind()}
+          ${config.show_forecast === false ? '' : html`
+            <div class="chart-container">
+              <canvas id="forecastChart"></canvas>
+            </div>
+            ${this.renderForecastConditionIcons()}
+            ${this.renderWind()}
+          `}
           ${this.renderLastUpdated()}
         </div>
       </ha-card>
